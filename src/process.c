@@ -210,3 +210,50 @@ void process_list(void) {
     }
 }
 
+
+/* ------------------------------------------------------------------- IPC */
+
+int ipc_send(int pid, int value, const char* text) {
+    pcb_t* t = process_get(pid);
+    if (!t || t->state == PROC_TERMINATED) return -1;
+    uint32_t flags = irq_save();
+    if (t->mb_count >= MBOX_SIZE) { irq_restore(flags); return -2; }
+    message_t* m = &t->mbox[(t->mb_head + t->mb_count) % MBOX_SIZE];
+    m->sender = current_proc->pid;
+    m->value = value;
+    memset(m->text, 0, sizeof(m->text));
+    if (text) strncpy(m->text, text, sizeof(m->text) - 1);
+    t->mb_count++;
+    if (t->state == PROC_BLOCKED) {          /* BLOCKED -> READY */
+        t->state = PROC_READY;
+        t->wait_ticks = 0;
+        t->queue_seq = scheduler_next_seq();
+    }
+    irq_restore(flags);
+    return 0;
+}
+
+int ipc_try_receive(message_t* out) {
+    pcb_t* p = current_proc;
+    uint32_t flags = irq_save();
+    if (p->mb_count == 0) { irq_restore(flags); return -1; }
+    *out = p->mbox[p->mb_head];
+    p->mb_head = (p->mb_head + 1) % MBOX_SIZE;
+    p->mb_count--;
+    irq_restore(flags);
+    return 0;
+}
+
+int ipc_receive(message_t* out) {
+    for (;;) {
+        if (ipc_try_receive(out) == 0) return 0;
+        uint32_t flags = irq_save();
+        if (current_proc->mb_count == 0) {
+            current_proc->state = PROC_BLOCKED;   /* CURRENT -> BLOCKED */
+            schedule();
+        }
+        irq_restore(flags);
+    }
+}
+
+
